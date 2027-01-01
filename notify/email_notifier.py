@@ -128,14 +128,22 @@ class EmailNotifier:
                     time.sleep(1.0)
         return False, last_err
 
-    def send_test(self) -> Tuple[bool, str]:
-        """发送测试邮件，验证 SMTP 配置是否可用。"""
+    def send_test(
+        self,
+        detail: str = "",
+        message: str = "",
+    ) -> Tuple[bool, str]:
+        """发送测试邮件，验证 SMTP 配置是否可用。
+
+        v1.44：``detail`` 可携带当前提醒设置摘要（云端巡检会传入），让测试邮件
+        同时起到「设置核对单」的作用；``message`` 可自定义正文摘要行。
+        """
         test_alert = Alert(
             rule_id="test",
             rule_type="test",
             title="测试邮件",
-            message="这是 MT5 桌面看板发出的测试邮件，说明邮箱通道配置正常。",
+            message=message or "这是 MT5 桌面看板发出的测试邮件，说明邮箱通道配置正常。",
             timestamp=time.time(),
-            detail="",
+            detail=detail,
         )
         return self.send(test_alert)

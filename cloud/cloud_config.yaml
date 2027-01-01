@@ -12,6 +12,7 @@ cloud:
     yahoo:
       base_url: https://query1.finance.yahoo.com
   rules_sync: independent
+  poll_min: 10
 symbols:
   XAUUSDc:
     twelvedata: XAU/USD

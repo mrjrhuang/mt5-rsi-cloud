@@ -149,6 +149,88 @@ def _recipients_text(cfg: Dict[str, Any]) -> str:
     return "、".join(recipients) if recipients else "（未配置收件人）"
 
 
+def _fmt_cooldown(minutes: float) -> str:
+    """把冷却分钟数转成人类可读文本（90 → 1.5小时，10080 → 7天）。"""
+    try:
+        m = float(minutes)
+    except (TypeError, ValueError):
+        return "—"
+    if m <= 0:
+        return "无冷却"
+    if m < 60:
+        return f"{int(m)}分钟" if m == int(m) else f"{m:g}分钟"
+    if m < 1440:
+        hours = m / 60.0
+        return f"{int(hours)}小时" if hours == int(hours) else f"{hours:g}小时"
+    days = m / 1440.0
+    return f"{int(days)}天" if days == int(days) else f"{days:g}天"
+
+
+def build_rules_summary(cfg: Dict[str, Any]) -> str:
+    """生成当前提醒设置的文本摘要（用于测试邮件正文与日志）。
+
+    v1.44：测试邮件不再只是「通道通了」，而是同时核对一遍当前云端生效的
+    巡检频率、数据源链路与启用的规则清单。
+    """
+    cloud_cfg = cfg.get("cloud") or {}
+    active, skipped = select_rules(cfg)
+    lines: List[str] = ["【当前提醒设置】", ""]
+
+    poll_min = int(cloud_cfg.get("poll_min") or 6)
+    lines.append(f"巡检频率：每 {poll_min} 分钟（GitHub Actions 云端定时）")
+    stale_after = int(float(cloud_cfg.get("stale_after_sec") or 300))
+    lines.append(f"行情停滞判定：最新K线超过 {stale_after} 秒未更新时本轮跳过")
+    lines.append(
+        "积压处理：已收盘超过 "
+        f"{int(float(cloud_cfg.get('alert_max_age_sec') or 1800) / 60)} 分钟的触发不再补发；"
+        "手动「立即巡检」只报最新一根K线的状态"
+    )
+
+    # 数据源链
+    try:
+        chain = build_provider_chain(cfg)
+        names = " → ".join(p.label for p in chain.providers) if chain.providers else "默认链"
+    except Exception:
+        names = "默认链"
+    lines.append(f"数据源：{names}")
+    lines.append("")
+
+    if not active:
+        lines.append("启用规则：无（没有可执行的 RSI 规则）")
+        return "\n".join(lines)
+
+    # 按 (品种, 周期) 分组聚合展示，避免逐条刷屏
+    grouped: Dict[Tuple[str, str], List[Tuple[int, str, float]]] = {}
+    cooldown: Dict[Tuple[str, str], float] = {}
+    for rule in active:
+        key = (str(rule.get("symbol")), str(rule.get("timeframe")))
+        grouped.setdefault(key, []).append(
+            (int(rule.get("period") or 14), str(rule.get("type")), float(rule.get("threshold") or 0))
+        )
+        cd = rule.get("cooldown_min")
+        if cd is not None:
+            cooldown.setdefault(key, float(cd))
+    lines.append(f"启用规则：{len(active)} 条（{len(grouped)} 个 品种×周期 组合）")
+    for (symbol, tf), items in sorted(grouped.items()):
+        period = items[0][0]
+        upper = next((t for _, ty, t in items if ty == "rsi_above"), None)
+        lower = next((t for _, ty, t in items if ty == "rsi_below"), None)
+        cond = ""
+        if upper is not None and lower is not None:
+            cond = f"≥{upper:g} / ≤{lower:g}"
+        elif upper is not None:
+            cond = f"≥{upper:g}"
+        elif lower is not None:
+            cond = f"≤{lower:g}"
+        cd_txt = _fmt_cooldown(cooldown.get((symbol, tf)))
+        lines.append(
+            f"  · {symbol} {timeframe_label(tf)}：RSI({period}) {cond}（冷却 {cd_txt}）"
+        )
+    if skipped:
+        lines.append(f"另有 {len(skipped)} 条规则云端不可执行（已自动跳过）")
+    return "\n".join(lines)
+
+
 # --------------------------------------------------------------------------
 # 单次巡检
 # --------------------------------------------------------------------------
@@ -187,11 +269,18 @@ def run_once(
     *,
     now: Optional[float] = None,
     dry_run: bool = False,
+    fresh_only: bool = False,
     chain: Optional[ProviderChain] = None,
     notifier: Optional[EmailNotifier] = None,
     log: Callable[[str], None] = print,
 ) -> RunResult:
-    """执行一次云端巡检：取数 → 回放 RSI → 判定规则 → 发邮件 → 保存状态。"""
+    """执行一次云端巡检：取数 → 回放 RSI → 判定规则 → 发邮件 → 保存状态。
+
+    v1.44：``fresh_only``（手动「立即巡检」用）只评估每个 品种×周期 的**最后一根**
+    K 线，不回放游标之后的历史触发；且已收盘超过 ``fresh_max_age_sec``（默认 120
+    秒）的最后一根也跳过——用户手动点巡检想看的是「现在」的状态，而不是几分钟
+    前积压的触发。游标照常推进，边沿触发状态不受影响。
+    """
     now = time.time() if now is None else float(now)
     cloud_cfg = cfg.get("cloud") or {}
     result = RunResult(state_path=str(cfg.get("state_file") or "state.json"))
@@ -223,6 +312,9 @@ def run_once(
     # 已收盘且收盘时间早于 alert_max_age_sec（默认 30 分钟）的告警只记录、不发邮件；
     # 规则引擎已把触发状态写入 state.json，边沿触发不会重复，跳过是安全的。
     alert_max_age = float(cloud_cfg.get("alert_max_age_sec") or 1800)
+    # v1.44 手动「立即巡检」的更紧过期窗口：只认最新一根，且收盘超过 2 分钟即视为
+    # 旧事件（数据源延迟也会让「最新已收盘」滞后，2 分钟内的仍算当前状态）
+    fresh_max_age = float(cloud_cfg.get("fresh_max_age_sec") or 120)
 
     if chain is None:
         try:
@@ -278,7 +370,11 @@ def run_once(
         result.symbols_ok += 1
         key = f"{symbol}|{tf}"
         prev_cursor = float(cursor.get(key) or 0.0)
-        indices = _next_eval_indices(candles, prev_cursor)
+        if fresh_only:
+            # 只评估最新一根：历史回放跳过（游标照常推进，状态不吃掉边沿）
+            indices = [len(candles) - 1]
+        else:
+            indices = _next_eval_indices(candles, prev_cursor)
         closes = [c.close for c in candles]
         tf_sec = TIMEFRAME_SECONDS.get(tf, 60)
         log(
@@ -302,6 +398,17 @@ def run_once(
                 )
                 for alert in engine.evaluate(snap, now=stamp):
                     alert.detail = _decorate_detail(alert.detail, symbol, tf, bar, via, closed)
+                    # v1.44：立即巡检只报「现在」——最新一根已收盘超过 fresh 窗口即视为旧事件
+                    if fresh_only and closed and (now - bar.time) > fresh_max_age:
+                        result.notes.append(
+                            f"{symbol} {tf}：{alert.title}（K 线收盘于 "
+                            f"{_fmt_time(bar.time)}，手动巡检只报最新状态，视为旧事件不发送）"
+                        )
+                        log(
+                            f"[旧事件跳过] {alert.title}｜{symbol} {tf}｜"
+                            f"K 线收盘 {_fmt_time(bar.time)}（滞后 {now - bar.time:.0f} 秒）"
+                        )
+                        continue
                     # v1.34：积压补发的历史告警不再打扰（默认收盘超过 30 分钟即视为过期）
                     if closed and (now - bar.time) > alert_max_age:
                         result.notes.append(
@@ -371,6 +478,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="云端配置文件路径（默认 cloud/cloud_config.yaml）",
     )
     parser.add_argument("--dry-run", action="store_true", help="只评估并打印，不发邮件")
+    parser.add_argument(
+        "--fresh-only",
+        action="store_true",
+        help="手动「立即巡检」模式：只评估最新一根K线，不补发历史积压触发",
+    )
     parser.add_argument("--test-email", action="store_true", help="只发一封测试邮件，验证 SMTP 与授权码")
     return parser
 
@@ -393,11 +505,16 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if args.test_email:
         notifier = EmailNotifier(cfg)
-        ok, message = notifier.send_test()
+        # v1.44：测试邮件带上当前提醒设置，收到邮件即可核对云端生效的规则清单
+        try:
+            summary = build_rules_summary(cfg)
+        except Exception as exc:  # 摘要生成失败不影响链路验证
+            summary = f"【当前提醒设置】（生成摘要失败：{exc}）"
+        ok, message = notifier.send_test(detail=summary)
         print(f"[cloud] 测试邮件{'已发送' if ok else '发送失败：' + message}")
         return 0 if ok else 1
 
-    result = run_once(cfg, dry_run=args.dry_run)
+    result = run_once(cfg, dry_run=args.dry_run, fresh_only=args.fresh_only)
     sent_txt = f"发送 {result.sent} 封邮件" if not args.dry_run else "dry-run 未发送"
     print(
         f"[cloud] 完成：{result.symbols_ok} 个品种正常评估｜触发 {len(result.alerts)} 条"
