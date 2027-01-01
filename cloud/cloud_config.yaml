@@ -1,5 +1,9 @@
+# 【公开仓库版 · 由本地看板一键部署生成】
+# 发件 / 收件邮箱已清空，由仓库 Secrets（MT5_CLOUD_EMAIL_FROM / MT5_CLOUD_EMAIL_TO）
+# 经 workflow 环境变量注入；SMTP 授权码与 Twelve Data Key 只保存在仓库 Secrets。
 cloud:
   provider: auto
+  poll_min: 6
   lookback_bars: 90
   stale_after_sec: 300
   providers:
@@ -9,7 +13,6 @@ cloud:
     yahoo:
       base_url: https://query1.finance.yahoo.com
   rules_sync: independent
-  poll_min: 6
 symbols:
   XAUUSDc:
     twelvedata: XAU/USD
@@ -37,102 +40,6 @@ rules:
   period: 14
   threshold: 30.0
   cooldown_min: 5
-- id: rsi_above_XAUUSDc_5m
-  type: rsi_above
-  enabled: true
-  symbol: XAUUSDc
-  timeframe: 5m
-  period: 14
-  threshold: 70.0
-  cooldown_min: 15
-- id: rsi_below_XAUUSDc_5m
-  type: rsi_below
-  enabled: true
-  symbol: XAUUSDc
-  timeframe: 5m
-  period: 14
-  threshold: 30.0
-  cooldown_min: 15
-- id: rsi_above_XAUUSDc_15m
-  type: rsi_above
-  enabled: true
-  symbol: XAUUSDc
-  timeframe: 15m
-  period: 14
-  threshold: 70.0
-  cooldown_min: 30
-- id: rsi_below_XAUUSDc_15m
-  type: rsi_below
-  enabled: true
-  symbol: XAUUSDc
-  timeframe: 15m
-  period: 14
-  threshold: 30.0
-  cooldown_min: 30
-- id: rsi_above_XAUUSDc_30m
-  type: rsi_above
-  enabled: true
-  symbol: XAUUSDc
-  timeframe: 30m
-  period: 14
-  threshold: 70.0
-  cooldown_min: 60
-- id: rsi_below_XAUUSDc_30m
-  type: rsi_below
-  enabled: true
-  symbol: XAUUSDc
-  timeframe: 30m
-  period: 14
-  threshold: 30.0
-  cooldown_min: 60
-- id: rsi_above_XAUUSDc_1h
-  type: rsi_above
-  enabled: true
-  symbol: XAUUSDc
-  timeframe: 1h
-  period: 14
-  threshold: 70.0
-  cooldown_min: 240
-- id: rsi_below_XAUUSDc_1h
-  type: rsi_below
-  enabled: true
-  symbol: XAUUSDc
-  timeframe: 1h
-  period: 14
-  threshold: 30.0
-  cooldown_min: 240
-- id: rsi_above_XAUUSDc_4h
-  type: rsi_above
-  enabled: true
-  symbol: XAUUSDc
-  timeframe: 4h
-  period: 14
-  threshold: 70.0
-  cooldown_min: 1440
-- id: rsi_below_XAUUSDc_4h
-  type: rsi_below
-  enabled: true
-  symbol: XAUUSDc
-  timeframe: 4h
-  period: 14
-  threshold: 30.0
-  cooldown_min: 1440
-- id: rsi_above_XAUUSDc_1d
-  type: rsi_above
-  enabled: true
-  symbol: XAUUSDc
-  timeframe: 1d
-  period: 14
-  threshold: 70.0
-  cooldown_min: 10080
-- id: rsi_below_XAUUSDc_1d
-  type: rsi_below
-  enabled: true
-  symbol: XAUUSDc
-  timeframe: 1d
-  period: 14
-  threshold: 30.0
-  cooldown_min: 10080
 - id: rsi_above_USTECc_1m
   type: rsi_above
   enabled: true
@@ -149,102 +56,6 @@ rules:
   period: 14
   threshold: 30.0
   cooldown_min: 5
-- id: rsi_above_USTECc_5m
-  type: rsi_above
-  enabled: true
-  symbol: USTECc
-  timeframe: 5m
-  period: 14
-  threshold: 70.0
-  cooldown_min: 15
-- id: rsi_below_USTECc_5m
-  type: rsi_below
-  enabled: true
-  symbol: USTECc
-  timeframe: 5m
-  period: 14
-  threshold: 30.0
-  cooldown_min: 15
-- id: rsi_above_USTECc_15m
-  type: rsi_above
-  enabled: true
-  symbol: USTECc
-  timeframe: 15m
-  period: 14
-  threshold: 70.0
-  cooldown_min: 30
-- id: rsi_below_USTECc_15m
-  type: rsi_below
-  enabled: true
-  symbol: USTECc
-  timeframe: 15m
-  period: 14
-  threshold: 30.0
-  cooldown_min: 30
-- id: rsi_above_USTECc_30m
-  type: rsi_above
-  enabled: true
-  symbol: USTECc
-  timeframe: 30m
-  period: 14
-  threshold: 70.0
-  cooldown_min: 60
-- id: rsi_below_USTECc_30m
-  type: rsi_below
-  enabled: true
-  symbol: USTECc
-  timeframe: 30m
-  period: 14
-  threshold: 30.0
-  cooldown_min: 60
-- id: rsi_above_USTECc_1h
-  type: rsi_above
-  enabled: true
-  symbol: USTECc
-  timeframe: 1h
-  period: 14
-  threshold: 70.0
-  cooldown_min: 240
-- id: rsi_below_USTECc_1h
-  type: rsi_below
-  enabled: true
-  symbol: USTECc
-  timeframe: 1h
-  period: 14
-  threshold: 30.0
-  cooldown_min: 240
-- id: rsi_above_USTECc_4h
-  type: rsi_above
-  enabled: true
-  symbol: USTECc
-  timeframe: 4h
-  period: 14
-  threshold: 70.0
-  cooldown_min: 1440
-- id: rsi_below_USTECc_4h
-  type: rsi_below
-  enabled: true
-  symbol: USTECc
-  timeframe: 4h
-  period: 14
-  threshold: 30.0
-  cooldown_min: 1440
-- id: rsi_above_USTECc_1d
-  type: rsi_above
-  enabled: true
-  symbol: USTECc
-  timeframe: 1d
-  period: 14
-  threshold: 70.0
-  cooldown_min: 10080
-- id: rsi_below_USTECc_1d
-  type: rsi_below
-  enabled: true
-  symbol: USTECc
-  timeframe: 1d
-  period: 14
-  threshold: 30.0
-  cooldown_min: 10080
 - id: rsi_above_BTCUSDc_1m
   type: rsi_above
   enabled: true
@@ -261,102 +72,6 @@ rules:
   period: 14
   threshold: 30.0
   cooldown_min: 5
-- id: rsi_above_BTCUSDc_5m
-  type: rsi_above
-  enabled: true
-  symbol: BTCUSDc
-  timeframe: 5m
-  period: 14
-  threshold: 70.0
-  cooldown_min: 15
-- id: rsi_below_BTCUSDc_5m
-  type: rsi_below
-  enabled: true
-  symbol: BTCUSDc
-  timeframe: 5m
-  period: 14
-  threshold: 30.0
-  cooldown_min: 15
-- id: rsi_above_BTCUSDc_15m
-  type: rsi_above
-  enabled: true
-  symbol: BTCUSDc
-  timeframe: 15m
-  period: 14
-  threshold: 70.0
-  cooldown_min: 30
-- id: rsi_below_BTCUSDc_15m
-  type: rsi_below
-  enabled: true
-  symbol: BTCUSDc
-  timeframe: 15m
-  period: 14
-  threshold: 30.0
-  cooldown_min: 30
-- id: rsi_above_BTCUSDc_30m
-  type: rsi_above
-  enabled: true
-  symbol: BTCUSDc
-  timeframe: 30m
-  period: 14
-  threshold: 70.0
-  cooldown_min: 60
-- id: rsi_below_BTCUSDc_30m
-  type: rsi_below
-  enabled: true
-  symbol: BTCUSDc
-  timeframe: 30m
-  period: 14
-  threshold: 30.0
-  cooldown_min: 60
-- id: rsi_above_BTCUSDc_1h
-  type: rsi_above
-  enabled: true
-  symbol: BTCUSDc
-  timeframe: 1h
-  period: 14
-  threshold: 70.0
-  cooldown_min: 240
-- id: rsi_below_BTCUSDc_1h
-  type: rsi_below
-  enabled: true
-  symbol: BTCUSDc
-  timeframe: 1h
-  period: 14
-  threshold: 30.0
-  cooldown_min: 240
-- id: rsi_above_BTCUSDc_4h
-  type: rsi_above
-  enabled: true
-  symbol: BTCUSDc
-  timeframe: 4h
-  period: 14
-  threshold: 70.0
-  cooldown_min: 1440
-- id: rsi_below_BTCUSDc_4h
-  type: rsi_below
-  enabled: true
-  symbol: BTCUSDc
-  timeframe: 4h
-  period: 14
-  threshold: 30.0
-  cooldown_min: 1440
-- id: rsi_above_BTCUSDc_1d
-  type: rsi_above
-  enabled: true
-  symbol: BTCUSDc
-  timeframe: 1d
-  period: 14
-  threshold: 70.0
-  cooldown_min: 10080
-- id: rsi_below_BTCUSDc_1d
-  type: rsi_below
-  enabled: true
-  symbol: BTCUSDc
-  timeframe: 1d
-  period: 14
-  threshold: 30.0
-  cooldown_min: 10080
 quiet_hours:
   enabled: false
   start: '23:00'
