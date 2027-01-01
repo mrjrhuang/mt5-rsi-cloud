@@ -1,0 +1,88 @@
+# 【公开仓库版 · 由本地看板一键部署生成】
+# 发件 / 收件邮箱已清空，由仓库 Secrets（MT5_CLOUD_EMAIL_FROM / MT5_CLOUD_EMAIL_TO）
+# 经 workflow 环境变量注入；SMTP 授权码与 Twelve Data Key 只保存在仓库 Secrets。
+cloud:
+  provider: auto
+  lookback_bars: 90
+  stale_after_sec: 300
+  providers:
+    twelvedata:
+      api_key_env: TWELVEDATA_API_KEY
+      base_url: https://api.twelvedata.com
+    yahoo:
+      base_url: https://query1.finance.yahoo.com
+symbols:
+  XAUUSDc:
+    twelvedata: XAU/USD
+    yahoo: GC=F
+  USTECc:
+    twelvedata: QQQ
+    yahoo: NQ=F
+  BTCUSDc:
+    twelvedata: BTC/USD
+    yahoo: BTC-USD
+rules:
+- id: rsi_above_1798695354935
+  type: rsi_above
+  cooldown_min: 30
+  enabled: true
+  symbol: XAUUSDc
+  timeframe: 1m
+  period: 14
+  threshold: 70.0
+- id: rsi_below_1798695360314
+  type: rsi_below
+  cooldown_min: 30
+  enabled: true
+  symbol: XAUUSDc
+  timeframe: 1m
+  period: 14
+  threshold: 30.0
+- id: rsi_above_1798727851803
+  type: rsi_above
+  cooldown_min: 15
+  enabled: true
+  symbol: USTECc
+  timeframe: 1m
+  period: 14
+  threshold: 70.0
+- id: rsi_below_1798727858387
+  type: rsi_below
+  cooldown_min: 15
+  enabled: true
+  symbol: USTECc
+  timeframe: 1m
+  period: 14
+  threshold: 30.0
+- id: rsi_below_1798727862277
+  type: rsi_below
+  cooldown_min: 15
+  enabled: true
+  symbol: BTCUSDc
+  timeframe: 1m
+  period: 14
+  threshold: 30.0
+- id: rsi_above_1798727869036
+  type: rsi_above
+  cooldown_min: 15
+  enabled: true
+  symbol: BTCUSDc
+  timeframe: 1m
+  period: 14
+  threshold: 70.0
+quiet_hours:
+  enabled: false
+  start: '23:00'
+  end: 07:00
+notify:
+  email:
+    enabled: true
+    title_prefix: MT5 盯盘·云端
+    smtp_host: smtp.qq.com
+    smtp_port: 465
+    use_ssl: true
+    sender: ''
+    password_env: MT5_DASHBOARD_EMAIL_PASSWORD
+    recipients: []
+    retries: 3
+state_file: state.json

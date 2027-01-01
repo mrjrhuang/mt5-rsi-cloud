@@ -1,0 +1,80 @@
+name: RSI 云端提醒
+
+# 每 6 分钟巡检一次 1 分钟 K 线的 RSI 规则（免费额度：Twelve Data 3 次/轮 × 240 轮 ≈ 720 次/天 < 800）
+# 仓库设为公开时 Actions 分钟数不限；私有仓库免费额度只有 2000 分钟/月，不够这样跑。
+on:
+  schedule:
+    - cron: "*/6 * * * *"
+  workflow_dispatch:
+    inputs:
+      test_email:
+        description: "只发一封测试邮件（验证 SMTP 与授权码，不查行情）"
+        type: boolean
+        default: false
+      dry_run:
+        description: "只评估不发送、不改状态（调试用）"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# 串行执行，避免手动触发与定时任务同时读写 state.json（排队等待而不是取消）
+concurrency:
+  group: rsi-cloud-alert
+  cancel-in-progress: false
+
+jobs:
+  rsi-alert:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      TZ: Asia/Shanghai
+      PYTHONUTF8: "1"
+      PYTHONUNBUFFERED: "1"
+      # 以下密钥/地址都在仓库 Settings → Secrets and variables → Actions 里配置
+      # （本地看板「云端提醒 → 部署到 GitHub…」会自动写入，无需手工添加）
+      TWELVEDATA_API_KEY: ${{ secrets.TWELVEDATA_API_KEY }}
+      MT5_DASHBOARD_EMAIL_PASSWORD: ${{ secrets.MT5_DASHBOARD_EMAIL_PASSWORD }}
+      # 公开仓库版的 cloud/cloud_config.yaml 不含邮箱地址，由这两个 Secret 注入
+      MT5_CLOUD_EMAIL_FROM: ${{ secrets.MT5_CLOUD_EMAIL_FROM }}
+      MT5_CLOUD_EMAIL_TO: ${{ secrets.MT5_CLOUD_EMAIL_TO }}
+    steps:
+      - name: 拉取代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 安装依赖（只需要 PyYAML，其余都是标准库）
+        run: python -m pip install --quiet --disable-pip-version-check "PyYAML>=6.0"
+
+      - name: 恢复提醒状态（上次命中的规则与已处理到的 K 线）
+        uses: actions/cache/restore@v4
+        with:
+          path: cloud/state.json
+          key: rsi-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            rsi-state-
+
+      - name: 执行巡检
+        if: ${{ inputs.test_email != true }}
+        run: |
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            python cloud/runner.py --dry-run
+          else
+            python cloud/runner.py
+          fi
+
+      - name: 发送测试邮件
+        if: ${{ inputs.test_email == true }}
+        run: python cloud/runner.py --test-email
+
+      - name: 保存提醒状态
+        if: ${{ always() && inputs.test_email != true }}
+        uses: actions/cache/save@v4
+        with:
+          path: cloud/state.json
+          key: rsi-state-${{ github.run_id }}-${{ github.run_attempt }}

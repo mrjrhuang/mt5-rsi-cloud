@@ -1,0 +1,68 @@
+# 云端 RSI 提醒配置模板（复制为 cloud_config.yaml 后按需修改）
+# ---------------------------------------------------------------------------
+# - 和本地看板的 config.yaml 完全独立，本地看板不读这个文件；
+# - 云端只执行「type 为 rsi_above / rsi_below、timeframe 为 1m、enabled 为 true」的规则，
+#   其它规则（浮亏 / 净值 / 掉线 / 价格）会被跳过并在日志里说明；
+# - SMTP 授权码、Twelve Data Key 一律放 GitHub 仓库 Secrets，不要写进本文件。
+
+cloud:
+  provider: auto            # auto | twelvedata | yahoo；auto = 有 Key 用 Twelve Data，否则 Yahoo
+  lookback_bars: 90         # 每次取回的 1 分钟 K 线根数（RSI(14) 至少要 15 根）
+  stale_after_sec: 300      # 最新 K 线超过这么多秒没更新就视为休市/延迟，本轮跳过
+  providers:
+    twelvedata:
+      api_key_env: TWELVEDATA_API_KEY
+      base_url: https://api.twelvedata.com
+    yahoo:
+      base_url: https://query1.finance.yahoo.com
+
+# 券商品种 → 数据源代码；没有的源写 null 或删掉该行
+symbols:
+  XAUUSDc:
+    twelvedata: XAU/USD   # 黄金现货（免费版实时）
+    yahoo: GC=F           # COMEX 黄金期货
+  USTECc:
+    twelvedata: QQQ       # 纳指 100 ETF（免费版的纳指替代，NDX 指数需付费）
+    yahoo: NQ=F           # 纳指 100 期货
+  BTCUSDc:
+    twelvedata: BTC/USD
+    yahoo: BTC-USD
+
+# 从本地 config.yaml 的 rules 里，把 1 分钟 RSI 规则整段复制过来即可
+rules:
+- id: rsi_above_xau
+  type: rsi_above
+  cooldown_min: 30
+  enabled: true
+  symbol: XAUUSDc
+  timeframe: 1m
+  period: 14
+  threshold: 70.0
+- id: rsi_below_xau
+  type: rsi_below
+  cooldown_min: 30
+  enabled: true
+  symbol: XAUUSDc
+  timeframe: 1m
+  period: 14
+  threshold: 30.0
+
+quiet_hours:
+  enabled: false
+  start: '23:00'
+  end: 07:00
+
+notify:
+  email:
+    enabled: true
+    title_prefix: MT5 盯盘·云端
+    smtp_host: smtp.qq.com
+    smtp_port: 465
+    use_ssl: true
+    sender: your_account@example.com
+    password_env: MT5_DASHBOARD_EMAIL_PASSWORD
+    recipients:
+    - your_account@example.com
+    retries: 3
+
+state_file: state.json
