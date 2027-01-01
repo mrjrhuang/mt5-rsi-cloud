@@ -1,10 +1,11 @@
 """云端 RSI 巡检入口（GitHub Actions 定时执行，不需要本地电脑开机）。
 
 一次运行做四件事：
-1. 读取 cloud/cloud_config.yaml，只取「1 分钟周期的 RSI 规则」，按 symbols 映射到数据源代码；
-2. 拉取最近 N 根 1 分钟 K 线，从「上次处理到的 K 线」之后逐根重放 Wilder RSI，复用本机看板的
+1. 读取 cloud/cloud_config.yaml，只取 1m/5m/15m/30m/1h/4h/1d 周期的 RSI 规则，按 symbols 映射到数据源代码；
+2. 按 (品种, 周期) 拉取最近 N 根 K 线，从「上次处理到的 K 线」之后逐根重放 Wilder RSI，复用本机看板的
    rules.rule_engine（边沿触发、冷却、静默时段全部沿用），并能补抓两次运行之间「冲上去又回落」
-   的穿越；
+   的穿越；v1.34 起已收盘超过 alert_max_age_sec（默认 30 分钟）的积压告警不再补发邮件，
+   避免「数据源断档恢复后收到几个小时前的提醒」造成困惑；
 3. 命中的告警用现有 notify.email_notifier 通过 SMTP 发邮件（授权码只从环境变量读取）；
 4. 把规则命中状态与「已处理到哪根 K 线」（bar_cursor）写回 state.json，由 workflow 的
    actions/cache 在下次运行时恢复，避免重复发送，也保证断档后能续上。
@@ -45,6 +46,7 @@ from collector.indicators import (  # noqa: E402
 )
 from collector.models import Candle, Snapshot  # noqa: E402
 from cloud.providers import (  # noqa: E402
+    CLOUD_TIMEFRAMES,
     TIMEFRAME_SECONDS,
     ProviderChain,
     ProviderError,
@@ -55,7 +57,7 @@ from rules.rule_engine import Alert, RuleEngine  # noqa: E402
 
 # 云端只跑「纯行情」的 RSI 规则；账户类规则（浮亏/净值/掉线）依赖 MT5 实时数据，留在本地
 RSI_RULE_TYPES = ("rsi_above", "rsi_below")
-CLOUD_TIMEFRAMES = ("1m",)
+# CLOUD_TIMEFRAMES 由 cloud.providers 统一定义（v1.29 支持 7 档周期）
 DEFAULT_CONFIG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cloud_config.yaml")
 
 
@@ -109,7 +111,7 @@ def load_config(path: str) -> Dict[str, Any]:
 
 
 def select_rules(cfg: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], List[str]]:
-    """挑出云端可执行的 1 分钟 RSI 规则，并返回被跳过规则的原因说明。"""
+    """挑出云端可执行的 RSI 规则（7 档周期），并返回被跳过规则的原因说明。"""
     active: List[Dict[str, Any]] = []
     skipped: List[str] = []
     symbol_maps = cfg.get("symbols") or {}
@@ -129,7 +131,9 @@ def select_rules(cfg: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], List[str]]:
             continue
         tf = normalize_timeframe(rule.get("timeframe", "1h"))
         if tf not in CLOUD_TIMEFRAMES:
-            skipped.append(f"{rule_id}：周期 {tf} 暂不支持（云端目前只跑 1m 周期）")
+            skipped.append(
+                f"{rule_id}：周期 {tf} 暂不支持（云端支持 {'/'.join(CLOUD_TIMEFRAMES)}）"
+            )
             continue
         if symbol not in symbol_maps:
             skipped.append(f"{rule_id}：品种 {symbol} 未在 symbols 段配置数据源代码")
@@ -198,7 +202,7 @@ def run_once(
         log(f"[跳过] {line}")
     if not active:
         result.ok = False
-        result.errors.append("没有可执行的 1 分钟 RSI 规则（检查 cloud_config.yaml 的 rules 与 symbols）")
+        result.errors.append("没有可执行的 RSI 规则（检查 cloud_config.yaml 的 rules 与 symbols）")
         log(f"[错误] {result.errors[-1]}")
         return result
 
@@ -214,6 +218,11 @@ def run_once(
     lookback = int(cloud_cfg.get("lookback_bars") or 90)
     lookback = max(lookback, max_period + 5)
     stale_after = float(cloud_cfg.get("stale_after_sec") or 300)
+    # v1.34 过期告警不补发：此前长期失败后（如数据源断档）恢复的第一轮会把积压的
+    # 旧 K 线触发逐条补发，用户收到「几个小时前」的提醒造成困惑。
+    # 已收盘且收盘时间早于 alert_max_age_sec（默认 30 分钟）的告警只记录、不发邮件；
+    # 规则引擎已把触发状态写入 state.json，边沿触发不会重复，跳过是安全的。
+    alert_max_age = float(cloud_cfg.get("alert_max_age_sec") or 1800)
 
     if chain is None:
         try:
@@ -254,9 +263,14 @@ def run_once(
             result.errors.append(f"{symbol} {tf} 未取到任何 K 线")
             continue
 
+        # 长周期 K 线本身的更新间隔就长（尤其日线周末休市），停滞阈值按周期放宽
+        tf_stale = max(
+            stale_after,
+            4 * 86400 if tf == "1d" else TIMEFRAME_SECONDS.get(tf, 60) * 3,
+        )
         age = now - candles[-1].time
-        if age > stale_after:
-            note = f"{symbol}：最新 K 线已是 {age:.0f} 秒前（休市或数据源延迟），本轮跳过"
+        if age > tf_stale:
+            note = f"{symbol} {tf}：最新 K 线已是 {age:.0f} 秒前（休市或数据源延迟），本轮跳过"
             result.notes.append(note)
             log(f"[行情停滞] {note}")
             continue
@@ -288,6 +302,17 @@ def run_once(
                 )
                 for alert in engine.evaluate(snap, now=stamp):
                     alert.detail = _decorate_detail(alert.detail, symbol, tf, bar, via, closed)
+                    # v1.34：积压补发的历史告警不再打扰（默认收盘超过 30 分钟即视为过期）
+                    if closed and (now - bar.time) > alert_max_age:
+                        result.notes.append(
+                            f"{symbol} {tf}：{alert.title}（K 线收盘于 "
+                            f"{_fmt_time(bar.time)}，已超过 {int(alert_max_age / 60)} 分钟，视为过期不补发）"
+                        )
+                        log(
+                            f"[过期跳过] {alert.title}｜{symbol} {tf}｜"
+                            f"K 线收盘 {_fmt_time(bar.time)}（积压 {now - bar.time:.0f} 秒）"
+                        )
+                        continue
                     result.alerts.append(alert)
                     log(f"[触发] {alert.title}｜{alert.message}")
 

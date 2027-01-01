@@ -24,7 +24,7 @@ symbols:
 rules:
 - id: rsi_above_1798695354935
   type: rsi_above
-  cooldown_min: 30
+  cooldown_min: 5
   enabled: true
   symbol: XAUUSDc
   timeframe: 1m
@@ -32,7 +32,7 @@ rules:
   threshold: 70.0
 - id: rsi_below_1798695360314
   type: rsi_below
-  cooldown_min: 30
+  cooldown_min: 5
   enabled: true
   symbol: XAUUSDc
   timeframe: 1m
@@ -40,7 +40,7 @@ rules:
   threshold: 30.0
 - id: rsi_above_1798727851803
   type: rsi_above
-  cooldown_min: 15
+  cooldown_min: 5
   enabled: true
   symbol: USTECc
   timeframe: 1m
@@ -48,7 +48,7 @@ rules:
   threshold: 70.0
 - id: rsi_below_1798727858387
   type: rsi_below
-  cooldown_min: 15
+  cooldown_min: 5
   enabled: true
   symbol: USTECc
   timeframe: 1m
@@ -56,7 +56,7 @@ rules:
   threshold: 30.0
 - id: rsi_below_1798727862277
   type: rsi_below
-  cooldown_min: 15
+  cooldown_min: 5
   enabled: true
   symbol: BTCUSDc
   timeframe: 1m
@@ -64,7 +64,7 @@ rules:
   threshold: 30.0
 - id: rsi_above_1798727869036
   type: rsi_above
-  cooldown_min: 15
+  cooldown_min: 5
   enabled: true
   symbol: BTCUSDc
   timeframe: 1m

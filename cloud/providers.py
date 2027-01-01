@@ -1,4 +1,4 @@
-"""云端行情数据源适配层：把不同免费接口的 1 分钟 K 线统一成 Candle 列表。
+"""云端行情数据源适配层：把不同免费接口的多周期 K 线统一成 Candle 列表。
 
 设计要点：
 1. 只依赖标准库（urllib），不引入 requests/pandas，GitHub Actions 里装包最快、最不容易坏；
@@ -31,11 +31,25 @@ USER_AGENT = (
     "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
 )
 
-# 云端目前只处理 1 分钟周期 K 线（与本机看板的 RSI 规则一致）
-TIMEFRAME_SECONDS: Dict[str, int] = {"1m": 60}
-_TWELVEDATA_INTERVALS = {"1m": "1min"}
-_YAHOO_INTERVALS = {"1m": "1m"}
-_YAHOO_RANGES = {"1m": "1d"}  # 1 分钟粒度在 Yahoo 上最多取最近 7 天，取 1 天足够回放
+# 云端支持 7 档周期（v1.29）：Twelve Data 全部原生，Yahoo 的 4h 由 1h 聚合
+CLOUD_TIMEFRAMES: Tuple[str, ...] = ("1m", "5m", "15m", "30m", "1h", "4h", "1d")
+TIMEFRAME_SECONDS: Dict[str, int] = {
+    "1m": 60, "5m": 300, "15m": 900, "30m": 1800,
+    "1h": 3600, "4h": 14400, "1d": 86400,
+}
+_TWELVEDATA_INTERVALS = {
+    "1m": "1min", "5m": "5min", "15m": "15min", "30m": "30min",
+    "1h": "1h", "4h": "4h", "1d": "1day",
+}
+_YAHOO_INTERVALS = {
+    "1m": "1m", "5m": "5m", "15m": "15m", "30m": "30m",
+    "1h": "1h", "4h": "1h", "1d": "1d",
+}
+_YAHOO_RANGES = {
+    "1m": "1d", "5m": "1mo", "15m": "3mo", "30m": "6mo",
+    "1h": "1y", "4h": "1y", "1d": "2y",
+}
+_YAHOO_AGGREGATION = {"4h": 4}  # 用 4 根 1h K 线合成 1 根 4h K 线
 
 
 class ProviderError(RuntimeError):
@@ -185,7 +199,7 @@ def parse_twelvedata_payload(payload: Any, source_symbol: str = "") -> List[Cand
             )
         )
     if not candles:
-        raise ProviderError(f"Twelve Data 未返回 {source_symbol or '该品种'} 的 1 分钟 K 线（品种代码或权限问题）")
+        raise ProviderError(f"Twelve Data 未返回 {source_symbol or '该品种'} 的 K 线（品种代码或权限问题）")
     return _finalize(candles)
 
 
@@ -232,7 +246,27 @@ class YahooProvider:
                     "Yahoo 拒绝访问（GitHub 机房 IP 常被限流），建议在仓库 Secret 配置 TWELVEDATA_API_KEY 改用 Twelve Data"
                 ) from None
             raise ProviderError(f"Yahoo 取数失败：{msg}") from None
-        return parse_yahoo_payload(payload, source_symbol)
+        candles = parse_yahoo_payload(payload, source_symbol)
+        group = _YAHOO_AGGREGATION.get(timeframe, 1)
+        return _aggregate_candles(candles, group) if group > 1 else candles
+
+
+def _aggregate_candles(candles: List[Candle], group: int) -> List[Candle]:
+    """把原生周期 K 线按 group 根合成目标周期（不足一组的尾段保留为当前未收盘 K 线）。"""
+    group = max(1, int(group))
+    if group == 1:
+        return candles
+    out: List[Candle] = []
+    for i in range(0, len(candles), group):
+        chunk = candles[i:i + group]
+        out.append(Candle(
+            time=chunk[0].time,
+            open=chunk[0].open,
+            high=max(c.high for c in chunk),
+            low=min(c.low for c in chunk),
+            close=chunk[-1].close,
+        ))
+    return out
 
 
 def parse_yahoo_payload(payload: Any, source_symbol: str = "") -> List[Candle]:

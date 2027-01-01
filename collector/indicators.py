@@ -122,6 +122,22 @@ def rsi_targets_from_rules(rules: Optional[Iterable[Dict[str, Any]]]) -> List[Tu
     return targets
 
 
+def quote_rsi_targets(
+    symbols: Optional[Iterable[str]], chart_config: Optional[Dict[str, Any]] = None, period: int = 14
+) -> List[Tuple[str, str, int]]:
+    """报价旁 RSI 需要的 (品种, 图表周期, 参数) 组合：始终跟随 chart.timeframe。"""
+    tf = normalize_timeframe((chart_config or {}).get("timeframe", "1m"), "1m")
+    p = max(2, int(period or 14))
+    targets: List[Tuple[str, str, int]] = []
+    seen = set()
+    for symbol in symbols or []:
+        s = str(symbol or "").strip()
+        if s and s not in seen:
+            seen.add(s)
+            targets.append((s, tf, p))
+    return targets
+
+
 def _rsi_from_averages(avg_gain: float, avg_loss: float) -> float:
     """由平滑后的平均涨幅/跌幅换算 RSI。"""
     if avg_loss <= 0:
