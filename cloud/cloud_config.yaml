@@ -1,6 +1,3 @@
-# 【公开仓库版 · 由本地看板一键部署生成】
-# 发件 / 收件邮箱已清空，由仓库 Secrets（MT5_CLOUD_EMAIL_FROM / MT5_CLOUD_EMAIL_TO）
-# 经 workflow 环境变量注入；SMTP 授权码与 Twelve Data Key 只保存在仓库 Secrets。
 cloud:
   provider: auto
   lookback_bars: 90
@@ -12,7 +9,7 @@ cloud:
     yahoo:
       base_url: https://query1.finance.yahoo.com
   rules_sync: independent
-  poll_min: 10
+  poll_min: 6
 symbols:
   XAUUSDc:
     twelvedata: XAU/USD

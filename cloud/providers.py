@@ -46,7 +46,7 @@ _YAHOO_INTERVALS = {
     "1h": "1h", "4h": "1h", "1d": "1d",
 }
 _YAHOO_RANGES = {
-    "1m": "1d", "5m": "1mo", "15m": "3mo", "30m": "6mo",
+    "1m": "1d", "5m": "1mo", "15m": "1mo", "30m": "1mo",
     "1h": "1y", "4h": "1y", "1d": "2y",
 }
 _YAHOO_AGGREGATION = {"4h": 4}  # 用 4 根 1h K 线合成 1 根 4h K 线
@@ -329,6 +329,8 @@ class ProviderChain:
         self.providers = providers
         self.symbol_maps = symbol_maps or {}
         self.lookback_bars = max(1, int(lookback_bars))
+        self.attempts: Dict[str, int] = {}
+        self.last_fallback: List[str] = []
 
     def source_for(self, provider: Any, symbol: str) -> str:
         """取某个品种在某个数据源上的代码；没配置返回空串（说明该源不覆盖此品种）。"""
@@ -339,13 +341,16 @@ class ProviderChain:
         """返回 (K线列表, 实际命中的数据源描述)；全部失败抛 ProviderError。"""
         want = max(int(bars or self.lookback_bars), 2)
         errors: List[str] = []
+        self.last_fallback = []
         for provider in self.providers:
             source = self.source_for(provider, symbol)
             if not source:
                 errors.append(f"{provider.label}：未配置该品种代码")
                 continue
             try:
+                self.attempts[provider.label] = self.attempts.get(provider.label, 0) + 1
                 candles = provider.fetch(source, timeframe, want)
+                self.last_fallback = list(errors)
                 return candles, f"{provider.label}·{source}"
             except ProviderError as exc:
                 errors.append(f"{provider.label}({source})：{exc}")

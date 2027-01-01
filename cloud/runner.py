@@ -355,6 +355,9 @@ def run_once(
             result.errors.append(f"{symbol} {tf} 未取到任何 K 线")
             continue
 
+        fallback = getattr(chain, "last_fallback", [])
+        if fallback:
+            log(f"[数据源回退] {symbol} {tf}：{'；'.join(fallback)} → {via}")
         # 长周期 K 线本身的更新间隔就长（尤其日线周末休市），停滞阈值按周期放宽
         tf_stale = max(
             stale_after,
@@ -451,6 +454,10 @@ def run_once(
                 result.errors.append(f"邮件发送失败（{alert.rule_id}）：{message}")
                 log(f"[邮件失败] {alert.title}：{message}")
 
+    attempts = getattr(chain, "attempts", None)
+    if attempts is not None:
+        counts = "，".join(f"{p.label} {attempts.get(p.label, 0)} 次" for p in chain.providers)
+        log(f"[请求统计] {counts}（尝试次数，含失败，不等于服务商计费额度）")
     if result.symbols_ok == 0:
         result.ok = False
         result.errors.append("本轮没有任何品种取到新鲜行情")
