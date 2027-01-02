@@ -62,7 +62,18 @@ DEFAULT_CONFIG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cloud
 
 
 POLL_MINUTES = (5, 6, 10, 15, 30)
-AUTO_OFFSET = 2  # 与工作流的 2-59/N 分钟段一致
+AUTO_OFFSET = 2  # 每小时第 2 分钟起步，错开整点
+
+
+def poll_minutes(minutes: int, offset: int = AUTO_OFFSET) -> str:
+    """生成明确的分钟列表，避免依赖不同调度器对「范围/步长」的解析差异。"""
+    if minutes not in POLL_MINUTES:
+        raise ValueError("云端巡检间隔无效，请重新部署")
+    return ",".join(str(m) for m in range(offset, 60, minutes))
+
+
+def poll_cron(minutes: int, offset: int = AUTO_OFFSET) -> str:
+    return poll_minutes(minutes, offset) + " * * * *"
 
 
 def poll_slot(now: float, minutes: int, offset: int = AUTO_OFFSET) -> int:
