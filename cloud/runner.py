@@ -52,6 +52,7 @@ from cloud.providers import (  # noqa: E402
     ProviderError,
     build_provider_chain,
 )
+from cloud.market_hours import is_market_closed, market_of  # noqa: E402
 from notify.email_notifier import EmailNotifier  # noqa: E402
 from rules.rule_engine import Alert, RuleEngine  # noqa: E402
 
@@ -90,6 +91,7 @@ class RunResult:
     alerts: List[Alert] = field(default_factory=list)       # 本轮新触发的告警（含静默期内的）
     sent: int = 0                                            # 成功发出的邮件数
     symbols_ok: int = 0                                      # 成功取到新鲜行情的品种数
+    closed: int = 0                                          # 处于休市时段、正常跳过的品种数
     skipped_rules: List[str] = field(default_factory=list)   # 被跳过的规则及原因
     notes: List[str] = field(default_factory=list)           # 提示信息（行情停滞等）
     errors: List[str] = field(default_factory=list)
@@ -101,7 +103,11 @@ class RunResult:
 
     def receipt(self) -> str:
         # 仅将非敏感的聚合计数附加到原状态缓存键，不暴露品种、阈值或地址。
-        return f"v2-{self.checked_at}-{self.td_attempts}-{self.symbols_ok}-{self.groups}"
+        # v3 增加休市跳过数量，与真正的行情过期/取数失败分开。
+        return (
+            f"v3-{self.checked_at}-{self.td_attempts}-"
+            f"{self.symbols_ok}-{self.closed}-{self.groups}"
+        )
 
     @property
     def deliverable(self) -> List[Alert]:
@@ -409,6 +415,7 @@ def run_once(
             if engine._load_state().get("last_auto_attempt") != int(now):
                 raise OSError("无法保存自动巡检标记，已停止本轮取数")
 
+    symbols_cfg = cfg.get("symbols") or {}
     for (symbol, tf), periods in grouped.items():
         # 补检不追打限流接口；恢复复用数据源的原策略，避免影响随后手动或定时检查。
         saved_retries = [(p, p.retries) for p in td_providers if hasattr(p, "retries")] if recovery_slot is not None else []
@@ -437,9 +444,16 @@ def run_once(
         )
         age = now - candles[-1].time
         if age > tf_stale:
-            note = f"{symbol} {tf}：最新 K 线已是 {age:.0f} 秒前（休市或数据源延迟），本轮跳过"
-            result.notes.append(note)
-            log(f"[行情停滞] {note}")
+            span = f"{age / 3600:.1f} 小时" if age >= 3600 else f"{age:.0f} 秒"
+            if is_market_closed(market_of(symbols_cfg, symbol), now):
+                result.closed += 1
+                note = f"{symbol} {tf}：休市时段，最新 K 线已是 {span}前，本轮跳过"
+                result.notes.append(note)
+                log(f"[休市跳过] {note}")
+            else:
+                note = f"{symbol} {tf}：最新 K 线已是 {span}前（数据源延迟或非交易时段），本轮跳过"
+                result.notes.append(note)
+                log(f"[行情停滞] {note}")
             continue
 
         result.symbols_ok += 1
@@ -536,10 +550,16 @@ def run_once(
         counts = "，".join(f"{p.label} {attempts.get(p.label, 0)} 次" for p in chain.providers)
         log(f"[请求统计] {counts}（尝试次数，含失败，不等于服务商计费额度）")
     if result.symbols_ok == 0:
-        result.ok = False
-        result.errors.append("本轮没有任何品种取到新鲜行情")
-    elif result.symbols_ok < len(grouped):
-        log(f"[提示] {len(grouped) - result.symbols_ok} 个品种本轮未取到新鲜行情，已跳过（其余正常评估）")
+        if result.closed and result.closed == len(grouped):
+            log(f"[休市] {result.closed} 组行情均处于休市时段，本轮不评估、不发信")
+        else:
+            result.ok = False
+            result.errors.append("本轮没有任何品种取到新鲜行情")
+    elif result.symbols_ok + result.closed < len(grouped):
+        log(
+            f"[提示] {len(grouped) - result.symbols_ok - result.closed} 个品种本轮未取到新鲜行情，"
+            f"已跳过（其余正常评估）"
+        )
     if any(err.startswith("邮件发送失败") for err in result.errors):
         result.ok = False
     if tmp_dir:
