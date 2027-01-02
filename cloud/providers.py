@@ -60,7 +60,7 @@ class ProviderError(RuntimeError):
 # HTTP 工具
 # --------------------------------------------------------------------------
 
-def _http_get_json(url: str, timeout: float = 20.0, retries: int = 1) -> Any:
+def _http_get_json(url: str, timeout: float = 20.0, retries: int = 1, *, meter=None) -> Any:
     """GET 一个 JSON 接口，遇到 429/5xx/网络抖动重试，最终失败抛 ProviderError。"""
     last_err = ""
     for attempt in range(retries + 1):
@@ -73,6 +73,8 @@ def _http_get_json(url: str, timeout: float = 20.0, retries: int = 1) -> Any:
                     "Accept-Language": "en-US,en;q=0.9",
                 },
             )
+            if meter is not None:
+                meter.http_attempts += 1
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 body = resp.read().decode("utf-8", "replace")
             return json.loads(body)
@@ -129,6 +131,8 @@ class TwelveDataProvider:
     def __init__(self, api_key: str = "", base_url: str = "https://api.twelvedata.com"):
         self.api_key = (api_key or "").strip()
         self.base_url = base_url.rstrip("/")
+        self.http_attempts = 0
+        self.retries = 1
 
     def available(self) -> bool:
         return bool(self.api_key)
@@ -148,7 +152,7 @@ class TwelveDataProvider:
             }
         )
         try:
-            payload = _http_get_json(f"{self.base_url}/time_series?{query}")
+            payload = _http_get_json(f"{self.base_url}/time_series?{query}", retries=self.retries, meter=self)
         except ProviderError as exc:
             raise ProviderError(_explain_twelvedata_http_error(str(exc))) from None
         return parse_twelvedata_payload(payload, source_symbol)

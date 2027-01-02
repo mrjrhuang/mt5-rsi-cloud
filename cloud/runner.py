@@ -61,6 +61,16 @@ RSI_RULE_TYPES = ("rsi_above", "rsi_below")
 DEFAULT_CONFIG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cloud_config.yaml")
 
 
+POLL_MINUTES = (5, 6, 10, 15, 30)
+AUTO_OFFSET = 2  # 与工作流的 2-59/N 分钟段一致
+
+
+def poll_slot(now: float, minutes: int, offset: int = AUTO_OFFSET) -> int:
+    if minutes not in POLL_MINUTES:
+        raise ValueError("云端巡检间隔无效，请重新部署")
+    return int(now) - (int(now) - offset * 60) % (minutes * 60)
+
+
 @dataclass
 class RunResult:
     """一次巡检的结果汇总，供日志与测试断言使用。"""
@@ -73,6 +83,14 @@ class RunResult:
     notes: List[str] = field(default_factory=list)           # 提示信息（行情停滞等）
     errors: List[str] = field(default_factory=list)
     state_path: str = ""
+    checked_at: int = 0
+    groups: int = 0
+    td_attempts: int = 0
+    duplicate: bool = False
+
+    def receipt(self) -> str:
+        # 仅将非敏感的聚合计数附加到原状态缓存键，不暴露品种、阈值或地址。
+        return f"v2-{self.checked_at}-{self.td_attempts}-{self.symbols_ok}-{self.groups}"
 
     @property
     def deliverable(self) -> List[Alert]:
@@ -146,7 +164,7 @@ def _recipients_text(cfg: Dict[str, Any]) -> str:
     """返回收件人摘要，用于日志（不打印授权码）。"""
     email_cfg = (cfg.get("notify") or {}).get("email") or {}
     recipients = [str(r) for r in email_cfg.get("recipients") or [] if r]
-    return "、".join(recipients) if recipients else "（未配置收件人）"
+    return f"{len(recipients)} 个收件地址" if recipients else "（未配置收件人）"
 
 
 def _fmt_cooldown(minutes: float) -> str:
@@ -270,6 +288,8 @@ def run_once(
     now: Optional[float] = None,
     dry_run: bool = False,
     fresh_only: bool = False,
+    automatic: bool = False,
+    recovery_slot: Optional[int] = None,
     chain: Optional[ProviderChain] = None,
     notifier: Optional[EmailNotifier] = None,
     log: Callable[[str], None] = print,
@@ -283,7 +303,11 @@ def run_once(
     """
     now = time.time() if now is None else float(now)
     cloud_cfg = cfg.get("cloud") or {}
-    result = RunResult(state_path=str(cfg.get("state_file") or "state.json"))
+    result = RunResult(state_path=str(cfg.get("state_file") or "state.json"), checked_at=int(now))
+    if automatic and (fresh_only or dry_run):
+        raise ValueError("自动巡检不能混用手动试运行或只看末根模式")
+    if recovery_slot is not None and not automatic:
+        raise ValueError("补检必须使用自动巡检模式")
 
     active, skipped = select_rules(cfg)
     result.skipped_rules = skipped
@@ -344,13 +368,50 @@ def run_once(
         cursor = {}
         engine.state["bar_cursor"] = cursor
 
+    result.groups = len(grouped)
+    td_providers = [p for p in getattr(chain, "providers", []) if getattr(p, "name", "") == "twelvedata"]
+    td_before = sum(getattr(p, "http_attempts", 0) for p in td_providers)
+    if automatic:
+        # 所有自动来源共用同一并发组、游标和窗口。积压数小时只查当前轮，不逐次补发。
+        interval = int(cloud_cfg.get("poll_min") or 6)
+        start = poll_slot(now, interval)
+        last = engine.state.get("last_auto_attempt", 0)
+        previous = engine.state.get("last_check_attempt", 0)
+        if not isinstance(last, (int, float)) or not isinstance(previous, (int, float)) or max(last, previous) > now:
+            raise ValueError("巡检状态时间异常，已暂停本轮自动取数")
+        if recovery_slot is not None:
+            if recovery_slot != start:
+                result.duplicate = True
+                log("[补检跳过] 任务已过期，不追补过去的时段")
+                return result
+            if not cursor or result.groups > 8 or result.groups * (1440 // interval) > 800:
+                raise ValueError("无法核实上轮游标或超出补检用量保护线，未发起取数")
+        if last >= start or now - max(last, previous) < 60:
+            result.duplicate = True
+            log("[自动去重] 本时段已巡检或距上一轮不足一分钟，不取数、不发信")
+            return result
+        engine.state["last_auto_attempt"] = int(now)
+    if not dry_run:
+        engine.state["last_check_attempt"] = int(now)
+        if automatic:
+            engine.save_state()  # 即使取数失败，也要阻止同一时段再发起自动请求。
+            if engine._load_state().get("last_auto_attempt") != int(now):
+                raise OSError("无法保存自动巡检标记，已停止本轮取数")
+
     for (symbol, tf), periods in grouped.items():
+        # 补检不追打限流接口；恢复复用数据源的原策略，避免影响随后手动或定时检查。
+        saved_retries = [(p, p.retries) for p in td_providers if hasattr(p, "retries")] if recovery_slot is not None else []
         try:
+            for provider, _ in saved_retries:
+                provider.retries = 0
             candles, via = chain.fetch(symbol, tf, lookback)
         except ProviderError as exc:
             result.errors.append(f"{symbol} {tf} 取数失败：{exc}")
             log(f"[取数失败] {symbol} {tf}：{exc}")
             continue
+        finally:
+            for provider, retries in saved_retries:
+                provider.retries = retries
         if not candles:
             result.errors.append(f"{symbol} {tf} 未取到任何 K 线")
             continue
@@ -432,6 +493,10 @@ def run_once(
             cursor[key] = new_cursor
             engine.save_state()
 
+    # 手动检查即使未推进游标也要保留最近尝试；云端失败时仍需缓存请求回执。
+    if not dry_run and not automatic and (fresh_only or result.symbols_ok or os.environ.get("GITHUB_OUTPUT")):
+        engine.save_state()
+
     # 发邮件：静默时段内命中的只记录不发送（规则引擎已标记 suppressed）
     for alert in result.alerts:
         if alert.suppressed:
@@ -455,6 +520,7 @@ def run_once(
                 log(f"[邮件失败] {alert.title}：{message}")
 
     attempts = getattr(chain, "attempts", None)
+    result.td_attempts = sum(getattr(p, "http_attempts", 0) for p in td_providers) - td_before
     if attempts is not None:
         counts = "，".join(f"{p.label} {attempts.get(p.label, 0)} 次" for p in chain.providers)
         log(f"[请求统计] {counts}（尝试次数，含失败，不等于服务商计费额度）")
@@ -484,6 +550,8 @@ def _build_parser() -> argparse.ArgumentParser:
         default=os.environ.get("MT5_CLOUD_CONFIG") or DEFAULT_CONFIG,
         help="云端配置文件路径（默认 cloud/cloud_config.yaml）",
     )
+    parser.add_argument("--automatic", action="store_true", help="定时和补检共用同一时段，重复任务不再请求行情")
+    parser.add_argument("--recovery-slot", type=int, help="本次补检的计划时段起点；排队过期则跳过")
     parser.add_argument("--dry-run", action="store_true", help="只评估并打印，不发邮件")
     parser.add_argument(
         "--fresh-only",
@@ -521,7 +589,15 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"[cloud] 测试邮件{'已发送' if ok else '发送失败：' + message}")
         return 0 if ok else 1
 
-    result = run_once(cfg, dry_run=args.dry_run, fresh_only=args.fresh_only)
+    result = run_once(cfg, dry_run=args.dry_run, fresh_only=args.fresh_only,
+                      automatic=args.automatic, recovery_slot=args.recovery_slot)
+    if result.duplicate:
+        return 0
+    output = os.environ.get("GITHUB_OUTPUT")
+    if output and not args.dry_run and result.groups:
+        with open(output, "a", encoding="utf-8") as out:
+            print(f"receipt={result.receipt()}", file=out)
+    print(f"[请求实测] Twelve Data HTTP 尝试 {result.td_attempts} 次（含重试，非扣点）")
     sent_txt = f"发送 {result.sent} 封邮件" if not args.dry_run else "dry-run 未发送"
     print(
         f"[cloud] 完成：{result.symbols_ok} 个品种正常评估｜触发 {len(result.alerts)} 条"

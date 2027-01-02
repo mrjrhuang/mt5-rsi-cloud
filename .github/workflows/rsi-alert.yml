@@ -1,14 +1,23 @@
 name: RSI 云端提醒
+run-name: >-
+  ${{ github.event_name == 'schedule' && 'RSI · 定时巡检' || inputs.test_email && 'RSI · 测试邮件' || inputs.dry_run && 'RSI · 试运行' || inputs.recovery && 'RSI · 自动补检' || 'RSI · 立即巡检' }}
 
 # 每 6 分钟巡检一次多周期（1m/5m/15m/30m/1h/4h/1d）RSI 规则；按 (品种, 周期) 去重取数，
-# 免费额度注意：若启用 7 档周期 × 3 品种，每轮最多 21 次请求，Twelve Data 免费版 800 次/天；
-# 建议以 1m/5m/15m 为主，长周期按需开启。
-# 仓库设为公开时 Actions 分钟数不限；私有仓库免费额度只有 2000 分钟/月，不够这样跑。
+# 7 档周期 × 3 品种 = 每轮 21 组，另有重试；部署前核对行情与 Actions 额度。
 on:
   schedule:
-    - cron: "*/6 * * * *"
+    # 错开整点；与 cloud/runner.py 的自动巡检窗口保持一致。
+    - cron: "2-59/6 * * * *"
   workflow_dispatch:
     inputs:
+      recovery:
+        description: "补检当前时段（与自动巡检共用去重记录）"
+        type: boolean
+        default: false
+      recovery_slot:
+        description: "看板自动填入的本轮起点；过期、缺失或状态未恢复时不执行补检"
+        type: string
+        required: false
       test_email:
         description: "只发一封测试邮件（验证 SMTP 与授权码，不查行情）"
         type: boolean
@@ -25,7 +34,7 @@ on:
 permissions:
   contents: read
 
-# 串行执行，避免手动触发与定时任务同时读写 state.json（排队等待而不是取消）
+# 串行访问同一份游标；积压的自动任务还需在取数前按实际时段去重。
 concurrency:
   group: rsi-cloud-alert
   cancel-in-progress: false
@@ -66,25 +75,34 @@ jobs:
             rsi-state-
 
       - name: 执行巡检
+        id: inspect
         if: ${{ inputs.test_email != true }}
+        env:
+          AUTOMATIC: ${{ github.event_name == 'schedule' }}
+          RECOVERY: ${{ inputs.recovery == true }}
+          SLOT: ${{ inputs.recovery_slot }}
+          DRY: ${{ inputs.dry_run == true }}
+          LATEST: ${{ inputs.fresh_only == true }}
         run: |
-          EXTRA=""
-          if [ "${{ inputs.fresh_only }}" = "true" ]; then
-            EXTRA="--fresh-only"
-          fi
-          if [ "${{ inputs.dry_run }}" = "true" ]; then
+          if [ "$DRY" = true ]; then
             python cloud/runner.py --dry-run
+          elif [ "$AUTOMATIC" = true ]; then
+            python cloud/runner.py --automatic
+          elif [ "$RECOVERY" = true ]; then
+            python cloud/runner.py --automatic --recovery-slot="$SLOT"
+          elif [ "$LATEST" = true ]; then
+            python cloud/runner.py --fresh-only
           else
-            python cloud/runner.py $EXTRA
+            python cloud/runner.py
           fi
 
       - name: 发送测试邮件
         if: ${{ inputs.test_email == true }}
         run: python cloud/runner.py --test-email
 
-      - name: 保存提醒状态
-        if: ${{ always() && inputs.test_email != true }}
+      - name: 保存提醒状态与巡检统计
+        if: ${{ always() && inputs.test_email != true && inputs.dry_run != true && steps.inspect.outputs.receipt != '' }}
         uses: actions/cache/save@v4
         with:
           path: cloud/state.json
-          key: rsi-state-${{ github.run_id }}-${{ github.run_attempt }}
+          key: rsi-state-${{ github.run_id }}-${{ github.run_attempt }}-${{ steps.inspect.outputs.receipt }}
